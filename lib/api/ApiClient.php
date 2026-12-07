@@ -7,6 +7,8 @@ use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\RequestOptions;
 use ShopifyConnector\exceptions\ApiException;
+use ShopifyConnector\log\ErrorLogger;
+use Throwable;
 
 
 /**
@@ -28,6 +30,12 @@ final class ApiClient {
 	 * @var string The Graphql version to be used
 	 */
 	const GRAPHQL_VERSION = '2026-07';
+
+	/**
+	 * Seconds to wait on the token renewal endpoint, so a hung endpoint can't hang the job
+	 */
+	const TOKEN_RENEWAL_CONNECT_TIMEOUT = 10;
+	const TOKEN_RENEWAL_TIMEOUT = 30;
 
 	/**
 	 * @var ?string Store for the shop code
@@ -283,13 +291,13 @@ final class ApiClient {
 					$enabledTokenRefresh = $tokenConfig['enabled'] ?? false;
 					if ($enabledTokenRefresh === true) {
 						if ($hasRenewedToken) {
-							// Token was already renewed once, so don't retry again.
+							ErrorLogger::log_error("Shopify returned 401 for shop {$this->shop} with a renewed token");
 							break 2;
 						}
 						$tokenRequestPayload = ['shop' => $this->shop];
 						$newAccessToken = $this->renewToken($tokenRequestPayload);
 						if (!$newAccessToken) {
-							// Token renewal failed, stop retrying.
+							// renewToken() logged why; return the 401
 							break 2;
 						}
 						$this->setOauthToken($newAccessToken);
@@ -301,7 +309,6 @@ final class ApiClient {
 				// Hard fail errors, skip retrying
 				case 303: // See Other
 				case 400: // Bad Request
-				// case 401: // Unauthorized
 				case 402: // Payment Required
 				case 403: // Forbidden
 				case 404: // Not Found
@@ -321,23 +328,20 @@ final class ApiClient {
 		return $response;
 	}
 
+	/**
+	 * Ask the configured token endpoint for a new Shopify access token for this shop
+	 *
+	 * @param array $tokenRequestParams JSON body for the token endpoint
+	 * @return string|null The new access token, or null if renewal failed
+	 */
 	private function renewToken(array $tokenRequestParams): ?string
 	{
 		$tokenConfig = $GLOBALS['offline_token_refresh_config'] ?? [];
-		$enabledTokenRefresh = $tokenConfig['enabled'] ?? false;
-
-		if ($enabledTokenRefresh !== true) {
-			return null;
-		}
-
-		if (!$tokenConfig) {
-			return null;
-		}
-
 		$apiUrl = $tokenConfig['endpoint'] ?? '';
 		$apiKey = $tokenConfig['api_key'] ?? '';
 
 		if (empty($apiUrl) || empty($apiKey)) {
+			ErrorLogger::log_error("Token renewal skipped for shop {$this->shop}: endpoint or api_key not configured");
 			return null;
 		}
 
@@ -349,22 +353,29 @@ final class ApiClient {
 				'X-Connector-Key' => $apiKey,
 			],
 			RequestOptions::JSON => $tokenRequestParams,
+			RequestOptions::CONNECT_TIMEOUT => self::TOKEN_RENEWAL_CONNECT_TIMEOUT,
+			RequestOptions::TIMEOUT => self::TOKEN_RENEWAL_TIMEOUT,
 		];
 
 		try {
 			$response = $this->client->send($request, $params);
-		} catch (\Throwable $e) {
+		} catch (Throwable $e) {
+			ErrorLogger::log_error(sprintf(
+				'Token renewal request failed for shop %s: %s',
+				$this->shop,
+				get_class($e)
+			));
 			return null;
 		}
 
 		$httpStatus = $response->getStatusCode();
 
 		if ($httpStatus < 200 || $httpStatus >= 300) {
+			ErrorLogger::log_error("Token renewal for shop {$this->shop} returned HTTP {$httpStatus}");
 			return null;
 		}
 
-		$responseBody = $response->getBody()->getContents();
-		$responseData = json_decode($responseBody, true);
+		$responseData = json_decode($response->getBody()->getContents(), true);
 
 		if (
 			!is_array($responseData) ||
@@ -372,6 +383,7 @@ final class ApiClient {
 			!is_string($responseData['access_token']) ||
 			$responseData['access_token'] === ''
 		) {
+			ErrorLogger::log_error("Token renewal for shop {$this->shop} returned no access_token");
 			return null;
 		}
 

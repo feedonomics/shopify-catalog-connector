@@ -1,0 +1,15 @@
+<?php
+/*
+ * Example config for renewing expiring Shopify offline access tokens on a 401.
+ * Copy it to this directory without the `.example` extension to turn it on.
+ * Without the file, or with `enabled` not exactly true, a 401 fails the request
+ * as before.
+ */
+
+$GLOBALS['offline_token_refresh_config'] = [
+	'enabled' => true,
+	// Token endpoint; receives POST {"shop": "<shop>"} and returns {"access_token": "..."}
+	'endpoint' => 'https://example.com/api/token',
+	// Sent as the X-Connector-Key header
+	'api_key' => '',
+];
