@@ -311,7 +311,8 @@ final class ApiClient {
 						$this->setOauthToken($newAccessToken);
 						$params[RequestOptions::HEADERS]['X-Shopify-Access-Token'] = $this->token;
 						$hasRenewedToken = true;
-						// Retry immediately with the renewed token.
+						// Retry immediately with the renewed token; the retry doesn't use up an attempt
+						$attemptNum--;
 						continue 2;
 					}
 				// Hard fail errors, skip retrying
