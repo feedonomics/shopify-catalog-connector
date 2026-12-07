@@ -6,6 +6,7 @@ use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\RequestOptions;
+use ShopifyConnector\exceptions\ApiAuthException;
 use ShopifyConnector\exceptions\ApiException;
 use ShopifyConnector\log\ErrorLogger;
 use Throwable;
@@ -291,14 +292,21 @@ final class ApiClient {
 					$enabledTokenRefresh = $tokenConfig['enabled'] ?? false;
 					if ($enabledTokenRefresh === true) {
 						if ($hasRenewedToken) {
-							ErrorLogger::log_error("Shopify returned 401 for shop {$this->shop} with a renewed token");
-							break 2;
+							$this->throwAuthException(
+								'Shopify rejected the renewed access token',
+								ApiAuthException::RENEWED_TOKEN_REJECTED,
+								$response
+							);
 						}
 						$tokenRequestPayload = ['shop' => $this->shop];
 						$newAccessToken = $this->renewToken($tokenRequestPayload);
 						if (!$newAccessToken) {
-							// renewToken() logged why; return the 401
-							break 2;
+							// renewToken() logged why
+							$this->throwAuthException(
+								'Shopify access token expired and renewal failed',
+								ApiAuthException::RENEWAL_FAILED,
+								$response
+							);
 						}
 						$this->setOauthToken($newAccessToken);
 						$params[RequestOptions::HEADERS]['X-Shopify-Access-Token'] = $this->token;
@@ -326,6 +334,24 @@ final class ApiClient {
 		}
 		$this->lastResponseHeaders = array_change_key_case($response->getHeaders(), CASE_LOWER);
 		return $response;
+	}
+
+	/**
+	 * Throw the 401 as an ApiAuthException, with the same data request() puts on an ApiException
+	 *
+	 * @param string $msg The error message
+	 * @param string $renewal One of the ApiAuthException constants
+	 * @param Response $response The 401 response
+	 * @throws ApiAuthException Always
+	 */
+	private function throwAuthException(string $msg, string $renewal, Response $response) : never {
+		$this->lastResponseHeaders = array_change_key_case($response->getHeaders(), CASE_LOWER);
+		throw new ApiAuthException($msg, [
+			'status' => $response->getStatusCode(),
+			'body' => $response->getBody()->getContents(),
+			'request_id' => $response->hasHeader('X-Request-ID') ? $response->getHeader('X-Request-ID') : '',
+			'token_renewal' => $renewal,
+		]);
 	}
 
 	/**
